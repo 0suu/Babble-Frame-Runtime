@@ -3,7 +3,7 @@
 #include "babble_version.h"
 #include "camera/tracking_source.h"
 #include "camera/usb/babble_usb_source.h"
-#include "camera/usb/uvc.h"
+#include "camera/usb/uvc_camera.h"
 #include "capture/app_installer.h"
 #include "update/runtime_updater.h"
 #include "capture/capture_server.h"
@@ -648,7 +648,7 @@ int main(int argc, char **argv) {
     for (auto &s : sources)
         if (!usb_source)
             usb_source = dynamic_cast<BabbleUsbSource *>(s.src.get());
-    // The cameras from the last refresh, with their formats from the descriptor in sysfs.
+    // The cameras from the last refresh, with their supported formats.
     struct FoundCamera {
         usb::Found dev;
         std::optional<uvc::Info> info;
@@ -677,15 +677,14 @@ int main(int argc, char **argv) {
     auto refresh_usb_cameras = [&] {
         usb_cameras.clear();
         found_cameras.clear();
-        for (const auto &f : usb::list_uvc()) {
+        for (const auto &f : usb::list_cameras()) {
             char vp[16];
             snprintf(vp, sizeof(vp), "%04x:%04x", f.vendor, f.product);
             std::string detail = vp;
             if (!f.serial.empty())
                 detail += " \u00b7 serial " + f.serial;
-            const auto desc = usb::config_descriptor(f);
             ui::UsbCamera cam{usb::device_id(f), usb::device_label(f), detail};
-            auto info = uvc::parse_config(desc.data(), desc.size());
+            auto info = uvc::camera_info(f);
             if (info) {
                 cam.iso = !info->bulk;
                 for (const auto &fm : info->formats) {
@@ -721,16 +720,7 @@ int main(int argc, char **argv) {
             o.state = &state;
             o.mouth_tracking_id = mouth_tracking_id;
             if (usb_source)
-                o.preview = [usb_source, cache = std::make_shared<BabbleUsbSource::Preview>()](ui::CameraPreview &out) {
-                    if (!usb_source->take_preview(*cache))
-                        return false;
-                    out.camera = cache->camera;
-                    out.width = cache->width;
-                    out.height = cache->height;
-                    out.gray = cache->gray;
-                    out.seq = cache->seq;
-                    return true;
-                };
+                o.preview = [usb_source](CameraPreview &out) { return usb_source->take_preview(out); };
             dashboard->start(steamvr, thread_spec(threads, "ui", "bbl-ui"), o, dashboard_choices(cfg));
         } else {
             dashboard->stop();
@@ -754,9 +744,13 @@ int main(int argc, char **argv) {
     };
     const std::set<std::string> unsaved = unsaved_settings(cfg);
     std::string output_error;   // The last rejected entry on the Outputs page, which the page shows.
+    bool crop_save_failed = false;
+    bool crop_rejected = false;
+    uint64_t crop_response = 0;
     auto apply_setting_unchecked = [&](const std::string &id, const json &value, Origin origin) {
         const json::json_pointer ptr(id);
-        if (cfg.contains(ptr) && cfg[ptr] == value)
+        const bool crop = id == "/pipelines/face/roi";
+        if (cfg.contains(ptr) && cfg[ptr] == value && !(crop && (crop_save_failed || crop_rejected)))
             return;
         LOG.debug("settings: %s = %s from %s (was %s)", id.c_str(), value.dump().c_str(), origin_name(origin),
                   cfg.contains(ptr) ? cfg[ptr].dump().c_str() : "unset");
@@ -839,13 +833,23 @@ int main(int argc, char **argv) {
             return;
         }
         cfg[ptr] = value;
+        if (crop) {
+            crop_rejected = false;
+            if (origin == Origin::Reload)
+                crop_save_failed = false;
+        }
         if (origin == Origin::Reload)
             LOG.info("settings: %s = %s (config reload)", id.c_str(), value.dump().c_str());
         if (origin != Origin::Reload && unsaved.count(id)) {
             LOG.info("settings: %s = %s from %s (this run only)", id.c_str(), value.dump().c_str(), origin_name(origin));
         } else if (origin != Origin::Reload) {
             std::string err;
-            if (save_setting(settings_file, ptr, value, &err))
+            if (crop)
+                crop_save_failed = true;
+            const bool saved = save_setting(settings_file, ptr, value, &err);
+            if (crop)
+                crop_save_failed = !saved;
+            if (saved)
                 LOG.info("settings: %s = %s from %s (saved to %s)", id.c_str(), value.dump().c_str(),
                          origin == Origin::Dashboard ? "the Babble tab" : "SteamVR Settings", settings_file.c_str());
             else
@@ -1189,7 +1193,7 @@ int main(int argc, char **argv) {
                                 }
                             for (const char *id :
                                  {"/pipelines/eye/openness_source", "/pipelines/gaze/gaze_source",
-                                  "/pipelines/gaze/smoothing", "/dashboard/enabled",
+                                  "/pipelines/gaze/smoothing", "/pipelines/face/roi", "/dashboard/enabled",
                                   "/mouth_source", "/pc_address"}) {
                                 const json::json_pointer ptr(id);
                                 if (fresh.contains(ptr))
@@ -1298,8 +1302,17 @@ int main(int argc, char **argv) {
         for (auto &[id, value] : steamvr_settings.poll(cfg, now))
             apply_setting(id, value, Origin::SteamVr);
         if (dashboard->started()) {
-            for (auto &[id, value] : dashboard->take_changes())
+            for (auto &[id, value, generation] : dashboard->take_changes()) {
+                if (id == "/pipelines/face/roi") {
+                    ++crop_response;
+                    crop_rejected = true;   // Cleared only when the pipeline accepts this request.
+                    if (!usb_source || !usb_source->current_preview(generation)) {
+                        LOG.warn("settings: ignoring a crop from an expired camera preview");
+                        continue;
+                    }
+                }
                 apply_setting(id, value, Origin::Dashboard);
+            }
             if (dashboard->take_camera_refresh_request())
                 refresh_usb_cameras();
             if (const int v = dashboard->take_verbose_request(); v >= 0) {
@@ -1379,6 +1392,13 @@ int main(int argc, char **argv) {
             st.stats_file = stats_file.path().string();
             update_camera_settings();
             st.cameras = usb_cameras;
+            const auto &face_cfg = section(section(cfg, "pipelines"), "face");
+            if (face_cfg.contains("roi"))
+                st.face_roi = FaceRoi::parse(face_cfg["roi"]).value_or(FaceRoi{});
+            st.crop_save_failed = crop_save_failed;
+            st.crop_response = crop_response;
+            st.crop_rejected = crop_rejected;
+            st.crop_session_only = unsaved.count("/pipelines/face/roi") != 0;
             if (usb_source) {
                 st.camera = usb_source->camera();
                 st.active_camera = usb_source->active_camera();

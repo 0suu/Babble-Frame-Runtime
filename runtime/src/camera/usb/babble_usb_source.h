@@ -1,10 +1,12 @@
 #pragma once
 
 #include "camera/tracking_source.h"
+#include "camera/usb/paper_tracker.h"
 #include "camera/usb/usb_device.h"
 #include "camera/usb/uvc.h"
 #include "core/metrics.h"
 #include "core/threading.h"
+#include "frame/camera_preview.h"
 #include "frame/frame_pool.h"
 #include "frame/mailbox.h"
 #include "frame/rate_limiter.h"
@@ -42,17 +44,12 @@ public:
     static void transform(std::vector<uint8_t> (&scratch)[2], int w, int h, int rotate, bool flip_h, bool flip_v,
                           uint8_t *dst, int *out_w, int *out_h);
 
-    // A small copy of the latest frame after the rotation and flips, for the camera options page.
-    struct Preview {
-        std::string camera;   // The usb::device_id() of the camera, or empty when no camera streams.
-        int width = 0, height = 0;
-        std::vector<uint8_t> gray;
-        uint64_t seq = 0;     // This goes up for each new preview.
-    };
+    using Preview = CameraPreview;
     static constexpr int kPreviewWidth = 400, kPreviewHeight = 300, kPreviewFps = 15;
     // Copies the latest preview into out if it is newer than out.seq. A call also asks the camera thread to make
     // previews for the next second, so the camera thread makes none while nobody looks. Any thread can call it.
     bool take_preview(Preview &out);
+    bool current_preview(uint64_t generation);
 
     BabbleUsbSource(const nlohmann::json &cfg, SourceDeps deps);
     ~BabbleUsbSource() override;
@@ -102,16 +99,18 @@ private:
     std::atomic<bool> flip_h_{false}, flip_v_{false};
     std::vector<uint8_t> scratch_[2];   // Only the camera thread uses these.
     size_t pool_pixels_ = 0;
-    void make_preview(const std::string &camera, const uint8_t *gray, int w, int h);
+    void make_preview(const std::string &camera, const uint8_t *gray, int w, int h, uint64_t generation, uint64_t capture_ns);
     void clear_preview();
     std::mutex preview_mutex_;
     Preview preview_;
+    std::atomic<uint64_t> preview_generation_{1};
     std::atomic<uint64_t> preview_until_ns_{0};
     uint64_t preview_next_ns_ = 0;   // Only the camera thread uses this.
 
     std::shared_ptr<FramePool> pool_;
     RateLimiter limiter_;
     std::atomic<IFrameTap *> tap_{nullptr};
+    paper::PowerHub powerhub_;
     std::thread thread_;
     std::atomic<bool> stop_{false};
     std::atomic<bool> failed_{false};

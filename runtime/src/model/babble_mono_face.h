@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/face_roi.h"
 #include "model/executorch_runner.h"
 #include "model/pipeline.h"
 #include "model/postprocess/face_post.h"
@@ -7,6 +8,7 @@
 
 #include <array>
 #include <atomic>
+#include <mutex>
 #include <memory>
 #include <vector>
 
@@ -34,6 +36,7 @@ class BabbleMonoFace : public PipelineBase {
 public:
     BabbleMonoFace(const nlohmann::json &cfg, PipelineDeps deps) : PipelineBase(cfg, std::move(deps), "infM") {}
     bool init() override;
+    bool set_option(const std::string &key, const nlohmann::json &value) override;
 
     // Convert one camera image into the model input, which is public for the tests.
     void prepare(const Frame &f, float *input);
@@ -43,10 +46,8 @@ private:
     std::vector<std::pair<SignalId, Signal>> neutral(uint64_t now_ns) const override;
     void reset_session() override { reset_pending_ = true; }
 
-    struct Roi {
-        uint32_t x = 0, y = 0, w = 0, h = 0;
-    };
-    Roi roi_;
+    std::mutex roi_mutex_;
+    FaceRoi roi_;
     float gain_ = 1.0f;
     int quarter_turns_ = 0;
     bool flip_h_ = false, flip_v_ = false;

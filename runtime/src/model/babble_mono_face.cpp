@@ -17,7 +17,6 @@ namespace babble {
 namespace {
 
 constexpr uint32_t kSize = 224;
-constexpr size_t kMaxSide = 1024;   // This is the largest image side, in pixels, that prepare() uses.
 
 bool is_float(DType t) { return t == DType::F32 || t == DType::F16; }
 
@@ -27,9 +26,8 @@ bool BabbleMonoFace::init() {
     if (!bind_input())
         return false;
 
-    const auto roi = cfg_.value("roi", nlohmann::json::array());
-    if (roi.is_array() && roi.size() == 4)
-        roi_ = {roi[0].get<uint32_t>(), roi[1].get<uint32_t>(), roi[2].get<uint32_t>(), roi[3].get<uint32_t>()};
+    if (!set_option("roi", cfg_.value("roi", nlohmann::json::array())))
+        LOG.warn("pipeline %s: invalid crop; using the full frame", name_.c_str());
     gain_ = cfg_.value("gain", 1.0f);
     const int rot = cfg_.value("rotate", 0);
     if (rot != 0 && rot != 90 && rot != 180 && rot != 270) {
@@ -86,14 +84,26 @@ bool BabbleMonoFace::init() {
     return true;
 }
 
+bool BabbleMonoFace::set_option(const std::string &key, const nlohmann::json &value) {
+    if (key != "roi")
+        return false;
+    const auto next = FaceRoi::parse(value);
+    if (!next)
+        return false;
+    std::lock_guard lock(roi_mutex_);
+    roi_ = *next;
+    return true;
+}
+
 void BabbleMonoFace::prepare(const Frame &f, float *input) {
     // An ROI that is empty or does not fit selects the full image, as in the Baballonia ImageTransformer.
-    img::View cur{f.data, f.width, f.height, f.stride};
-    if (roi_.w && roi_.h && roi_.x + roi_.w <= f.width && roi_.y + roi_.h <= f.height)
-        cur = {f.data + size_t(roi_.y) * f.stride + roi_.x, roi_.w, roi_.h, f.stride};
-    const uint32_t w = std::min<uint32_t>(cur.width, kMaxSide), h = std::min<uint32_t>(cur.height, kMaxSide);
-    cur.width = w;
-    cur.height = h;
+    FaceRoi roi;
+    {
+        std::lock_guard lock(roi_mutex_);
+        roi = roi_.resolved(f.width, f.height);
+    }
+    img::View cur{f.data + size_t(roi.y) * f.stride + roi.x, roi.w, roi.h, f.stride};
+    const uint32_t w = cur.width, h = cur.height;
     // The USB source already applies the rotation and flips of each camera, so these are for special setups.
     if ((gain_ != 1.0f || flip_h_ || flip_v_ || quarter_turns_) && tmp_a_.size() < size_t(w) * h) {
         tmp_a_.resize(size_t(w) * h);

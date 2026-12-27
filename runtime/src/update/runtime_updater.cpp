@@ -81,7 +81,7 @@ std::string RuntimeUpdater::unsupported_reason(const Options &o) {
 
 RuntimeUpdater::RuntimeUpdater(const json &cfg, Options options, const json &threads)
     : options_(std::move(options)), current_(parse_version(options_.version)),
-      repo_(cfg.value("repo", "Project-Babble/Babble-Frame-Runtime")),
+      repo_(cfg.value("repo", "0suu/Babble-Frame-Runtime")),
       api_url_(cfg.value("api_url", "https://api.github.com/repos/{repo}/releases?per_page=30")),
       thread_spec_(thread_spec(threads, "net", "bbl-net")) {
     for (size_t at; (at = api_url_.find("{repo}")) != std::string::npos;)

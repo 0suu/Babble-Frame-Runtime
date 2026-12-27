@@ -98,6 +98,8 @@ void BabbleUsbSource::set_process_fps(double fps) {
 }
 
 void BabbleUsbSource::set_tracking(bool on) {
+    if (on && !tracking_)
+        powerhub_.reset_retry();
     if (on != tracking_)
         LOG.info("%s: tracking turned %s", name_.c_str(), on ? "on" : "off");
     tracking_ = on;
@@ -187,9 +189,12 @@ bool BabbleUsbSource::set_camera_option(const std::string &key, const nlohmann::
     LOG.info("%s: camera %s settings %s", name_.c_str(), id.c_str(), next.dump().c_str());
     if (state_ == State::Streaming && active_id_ == id) {
         const CameraSettings s = settings_for(active_dev_);
+        const bool reoriented = s.rotate != rotate_ || s.flip_h != flip_h_ || s.flip_v != flip_v_;
         rotate_ = s.rotate;
         flip_h_ = s.flip_h;
         flip_v_ = s.flip_v;
+        if (reoriented)
+            clear_preview();
         if (!(s.mode == active_mode_)) {   // A new format, size or rate needs a new stream.
             stop("camera mode changed");
             state_ = State::Waiting;
@@ -218,7 +223,7 @@ bool BabbleUsbSource::set_option(const std::string &key, const nlohmann::json &v
 }
 
 std::optional<usb::Found> BabbleUsbSource::pick() const {
-    const auto cams = usb::list_uvc();
+    const auto cams = usb::list_cameras();
     if (LOG.debug_enabled()) {
         std::string list;
         for (const auto &c : cams)
@@ -248,10 +253,9 @@ bool BabbleUsbSource::start(const usb::Found &dev) {
     rotate_ = s.rotate;
     flip_h_ = s.flip_h;
     flip_v_ = s.flip_v;
-    // Size the frame buffers for the mode that the camera will stream. The descriptor comes from sysfs.
+    // Size the frame buffers for the mode that the camera will stream.
     pool_pixels_ = kFallbackPixels;
-    const auto desc = usb::config_descriptor(dev);
-    if (const auto info = uvc::parse_config(desc.data(), desc.size()))
+    if (const auto info = uvc::camera_info(dev))
         if (const auto p = uvc::pick_mode(*info, s.mode))
             pool_pixels_ = std::min(kMaxPixels, size_t(p->frame->width) * p->frame->height);
     pool_ = FramePool::create_owned(6, pool_pixels_);
@@ -310,15 +314,23 @@ bool BabbleUsbSource::take_preview(Preview &out) {
     return true;
 }
 
+bool BabbleUsbSource::current_preview(uint64_t generation) {
+    std::lock_guard lock(preview_mutex_);
+    return streaming() && !failed_ && !preview_.gray.empty() && preview_.camera == active_id_ &&
+           generation && preview_.generation == generation;
+}
+
 void BabbleUsbSource::clear_preview() {
     std::lock_guard lock(preview_mutex_);
+    ++preview_generation_;
     preview_.camera.clear();
     preview_.gray.clear();
     preview_.width = preview_.height = 0;
     preview_.seq++;
 }
 
-void BabbleUsbSource::make_preview(const std::string &camera, const uint8_t *gray, int w, int h) {
+void BabbleUsbSource::make_preview(const std::string &camera, const uint8_t *gray, int w, int h, uint64_t generation,
+                                   uint64_t capture_ns) {
     // Shrink the frame to fit the preview box, and keep its shape.
     const double scale = std::min({1.0, double(kPreviewWidth) / w, double(kPreviewHeight) / h});
     const int pw = std::max(1, int(w * scale)), ph = std::max(1, int(h * scale));
@@ -329,9 +341,17 @@ void BabbleUsbSource::make_preview(const std::string &camera, const uint8_t *gra
     else
         img::resize_area(src, {small.data(), uint32_t(pw), uint32_t(ph), uint32_t(pw)});
     std::lock_guard lock(preview_mutex_);
+    if (generation != preview_generation_)
+        return;   // The transform changed while we were decoding.
+    if (!preview_.gray.empty() && (preview_.frame_width != w || preview_.frame_height != h))
+        generation = ++preview_generation_;
+    preview_.generation = generation;
+    preview_.time_ns = capture_ns;
     preview_.camera = camera;
     preview_.width = pw;
     preview_.height = ph;
+    preview_.frame_width = w;
+    preview_.frame_height = h;
     preview_.gray.swap(small);
     preview_.seq++;
 }
@@ -379,23 +399,23 @@ void BabbleUsbSource::run(usb::Found dev, uvc::Mode mode) {
             }
             int w = 0, h = 0;
             uint8_t *dst = const_cast<uint8_t *>(frame->data);
+            const uint64_t generation = preview_generation_.load();
             const int rotate = rotate_.load(std::memory_order_relaxed);
             const bool flip_h = flip_h_.load(std::memory_order_relaxed), flip_v = flip_v_.load(std::memory_order_relaxed);
-            if (!rotate && !flip_h && !flip_v) {
-                if (!uvc::to_gray(format, data, size, fw, fh, dst, pool_pixels_, &w, &h)) {
-                    undecodable_.add();
-                    return;
-                }
-            } else {
+            const bool reorient = rotate || flip_h || flip_v;
+            if (reorient)
                 scratch_[0].resize(pool_pixels_);
-                if (!uvc::to_gray(format, data, size, fw, fh, scratch_[0].data(), pool_pixels_, &w, &h)) {
-                    undecodable_.add();
-                    return;
-                }
-                transform(scratch_, w, h, rotate, flip_h, flip_v, dst, &w, &h);
+            const bool decoded = uvc::to_gray(format, data, size, fw, fh, reorient ? scratch_[0].data() : dst,
+                                              pool_pixels_, &w, &h);
+            cam.report_decode(decoded, now);
+            if (!decoded) {
+                undecodable_.add();
+                return;
             }
+            if (reorient)
+                transform(scratch_, w, h, rotate, flip_h, flip_v, dst, &w, &h);
             if (want_preview) {
-                make_preview(camera_id, dst, w, h);
+                make_preview(camera_id, dst, w, h, generation, now);
                 preview_next_ns_ = now + 1'000'000'000ull / kPreviewFps;
             }
             decode_time_.add(mono_ns() - now);
@@ -448,6 +468,7 @@ void BabbleUsbSource::tick(uint64_t now) {
     case State::Paused:
         if (!hold) {
             LOG.info("%s: resuming", name_.c_str());
+            powerhub_.reset_retry();
             state_ = State::Waiting;
             retry_at_ns_ = 0;
         }
@@ -488,6 +509,8 @@ void BabbleUsbSource::tick(uint64_t now) {
             return;
         const auto dev = pick();
         if (!dev) {
+            if (camera_.empty() || camera_.starts_with("0425:0400:") || camera_.starts_with("0425:0400@"))
+                powerhub_.wake_if_present(now);
             if (!logged_waiting_)
                 LOG.info("%s: waiting for %s", name_.c_str(),
                          camera_.empty() ? "a USB camera" : ("USB camera " + camera_).c_str());
@@ -498,6 +521,8 @@ void BabbleUsbSource::tick(uint64_t now) {
             return;
         }
         logged_waiting_ = false;
+        if (dev->paper_face)
+            powerhub_.reset_retry();
         start(*dev);
         state_ = State::Streaming;
         return;

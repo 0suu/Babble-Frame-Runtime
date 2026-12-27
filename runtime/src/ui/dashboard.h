@@ -52,8 +52,13 @@ public:
     void set_choice(const std::string &id, double value);
     // Selects the option of a text setting that has this value.
     void set_choice_text(const std::string &id, const std::string &value);
-    // Returns the settings that changed on the panel since the last call, as pairs of JSON pointer and new value.
-    std::vector<std::pair<std::string, nlohmann::json>> take_changes();
+    // The camera generation prevents applying edits to a stream that was replaced after rendering.
+    struct Change {
+        std::string id;
+        nlohmann::json value;
+        uint64_t preview_generation = 0;
+    };
+    std::vector<Change> take_changes();
     // Returns true one time for each click on the visualizer button.
     bool take_visualizer_request() { return visualizer_request_.exchange(false); }
     // Returns true if the user clicked and confirmed the Restart Runtime button.
@@ -96,7 +101,7 @@ private:
     std::mutex mutex_;   // This mutex guards status_, choices_, changes_ and dirty_.
     Status status_;
     std::vector<Choice> choices_;
-    std::vector<std::pair<std::string, nlohmann::json>> changes_;
+    std::vector<Change> changes_;
     bool dirty_ = true;
     std::atomic<bool> visualizer_request_{false};
     std::atomic<bool> restart_request_{false};

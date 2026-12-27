@@ -52,6 +52,7 @@ void Dashboard::stop() {
     // Keep the GPU objects because a later start() uses them again.
     connection_ = 0;
     pointer_.reset();
+    preview_ = {};   // Request a fresh snapshot on the next start, even if the sequence did not change.
     hover_ = -1;
     view_.set_page(DashboardView::Page::Home);
 }
@@ -76,7 +77,10 @@ void Dashboard::set_status(const Status &s) {
         s.log_file != status_.log_file || s.choice_hints != status_.choice_hints || s.capture != status_.capture ||
         s.update != status_.update || s.link.native != status_.link.native || s.link.osc != status_.link.osc ||
         s.link.more != status_.link.more || s.outputs != status_.outputs || s.pc_address != status_.pc_address ||
-        s.output_error != status_.output_error || s.cameras != status_.cameras)
+        s.output_error != status_.output_error || s.cameras != status_.cameras ||
+        s.face_roi != status_.face_roi || s.crop_save_failed != status_.crop_save_failed ||
+        s.crop_session_only != status_.crop_session_only || s.crop_response != status_.crop_response ||
+        s.crop_rejected != status_.crop_rejected)
         dirty_ = true;
     status_ = s;
 }
@@ -128,7 +132,9 @@ void Dashboard::apply_output_setting(const std::string &id, const nlohmann::json
         s.flip_h = value.value("flip_h", s.flip_h);
         s.flip_v = value.value("flip_v", s.flip_v);
     }
-    changes_.emplace_back(id, value);
+    // Check freshness when the user clicks. The preview may stop while the main thread drains the queue.
+    const bool crop = id == "/pipelines/face/roi";
+    changes_.emplace_back(id, value, crop && preview_.fresh(mono_ns()) ? preview_.generation : 0);
     dirty_ = true;
 }
 
@@ -161,7 +167,7 @@ void Dashboard::open_keyboard(const std::string &id) {
     editing_numeric_ = numeric;
 }
 
-std::vector<std::pair<std::string, nlohmann::json>> Dashboard::take_changes() {
+std::vector<Dashboard::Change> Dashboard::take_changes() {
     std::lock_guard<std::mutex> lock(mutex_);
     return std::exchange(changes_, {});
 }
@@ -268,7 +274,7 @@ void Dashboard::present() {
         dirty_ = false;
     }
     status.eyes = drawn_eyes_ = read_eyes();
-    if (view_.page() == DashboardView::Page::CameraOptions && !preview_.gray.empty())
+    if (view_.wants_preview() && preview_.fresh(mono_ns()) && status.active_camera == preview_.camera)
         status.preview = &preview_;
     last_present_ns_ = mono_ns();
     view_.render(canvas_, status, choices, pointer_);
@@ -454,10 +460,14 @@ void Dashboard::run() {
                 }
             }
             // Show a new camera preview, at most about 15 times a second.
-            if (view_.page() == DashboardView::Page::CameraOptions && options_.preview &&
+            if (view_.wants_preview() && options_.preview &&
                 mono_ns() - last_preview_ns_ >= 66000000ull) {
                 last_preview_ns_ = mono_ns();
                 redraw |= options_.preview(preview_);
+                if (!preview_.gray.empty() && !preview_.fresh(mono_ns())) {
+                    preview_.gray.clear();
+                    redraw = true;
+                }
             }
             {
                 std::lock_guard<std::mutex> lock(mutex_);

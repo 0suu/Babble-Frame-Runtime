@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/face_roi.h"
+#include "frame/camera_preview.h"
 #include "platform/steamvr_client.h"
 #include "ui/canvas.h"
 #include "ui/font.h"
@@ -121,13 +123,7 @@ struct UsbCamera {
     bool operator==(const UsbCamera &) const = default;
 };
 
-// A small grayscale image of the latest frame of the camera that streams, for the camera options page.
-struct CameraPreview {
-    std::string camera;   // The UsbCamera id, or empty when no camera streams.
-    int width = 0, height = 0;
-    std::vector<uint8_t> gray;
-    uint64_t seq = 0;
-};
+using babble::CameraPreview;
 
 // Returns the setting id of the settings of a USB camera, with the id escaped as a JSON pointer token.
 std::string camera_setting_id(const std::string &camera_id);
@@ -177,6 +173,11 @@ struct Status {
     // The data for the Outputs page, where pc_address "" means automatic.
     std::vector<OutputModule> outputs{};
     std::string pc_address{}, output_error{};
+    FaceRoi face_roi{};
+    uint64_t crop_response = 0;
+    bool crop_rejected = false;
+    bool crop_save_failed = false;
+    bool crop_session_only = false;
 };
 
 // A user setting that shows as a row of choices or as a switch, where id is its JSON pointer in the config.
@@ -207,7 +208,7 @@ public:
     static constexpr int kWidth = 1200, kHeight = 750, kThumb = 128;
     enum class Page {
         Home, Settings, Cameras, Diagnostics, Outputs, Eye, EyeSources, EyeModifiers, Mouth, CameraOptions,
-        CameraResolution
+        CameraResolution, CameraCrop
     };
 
     bool load_fonts(const std::filesystem::path &dir);   // Loads NotoSans-Regular.ttf and NotoSans-Medium.ttf.
@@ -248,7 +249,12 @@ public:
     bool update_armed(uint64_t now_ns) const { return now_ns < update_armed_until_ns_; }
 
     Page page() const { return page_; }
-    void set_page(Page p) { page_ = p; }
+    bool wants_preview() const { return page_ == Page::CameraOptions || page_ == Page::CameraCrop; }
+    void set_page(Page p) {
+        if (page_ != p)
+            hits_.clear();
+        page_ = p;
+    }
     // The camera that the camera options pages show.
     const std::string &options_camera() const { return options_camera_; }
     void set_options_camera(const std::string &id) { options_camera_ = id; }
@@ -259,7 +265,8 @@ private:
             Cog, Back, Option, Toggle, Visualizer, Restart, MouthSource, OpenCameras, Camera, Refresh,
             OpenDiagnostics, Verbose, WriteDiagnostics, CapturePrimary, CaptureRemove, Update, OpenOutputs,
             OutputSetting, EditText, OpenEye, OpenMouth, OpenCameraOptions, OpenResolution, OpenEyeSources,
-            OpenEyeModifiers
+            OpenEyeModifiers, OpenCrop, CropPosition, CropUndo, CropSquare, CropFull, CropSize, CropWidth,
+            CropHeight, CropX, CropY, SaveCrop, RetryCrop
         } kind;
         Rect rect;
         size_t choice = 0;   // The choice index for Option, or the feed index for Toggle.
@@ -276,6 +283,8 @@ private:
     void render_mouth_page(Canvas &c, const std::vector<Choice> &choices, const Status &s);
     void render_cameras(Canvas &c, const std::vector<Choice> &choices, const Status &s);
     void render_camera_options(Canvas &c, const Status &s);
+    void render_camera_crop(Canvas &c, const Status &s);
+    FaceRoi adjusted_crop(Hit::Kind kind, int direction) const;
     void render_camera_resolution(Canvas &c, const Status &s);
     void render_diagnostics(Canvas &c, const std::vector<Choice> &choices, const Status &s);
     void render_outputs(Canvas &c, const Status &s);
@@ -314,6 +323,11 @@ private:
 
     Page page_ = Page::Home;
     std::string options_camera_;   // The id of the camera on the camera options pages.
+    FaceRoi crop_draft_{}, crop_saved_{};
+    uint64_t crop_generation_ = 0;
+    uint64_t crop_response_ = 0;
+    bool crop_pending_ = false, crop_edited_ = false;
+    int crop_width_ = 0, crop_height_ = 0;
     uint64_t restart_armed_until_ns_ = 0;   // The end of the confirmation time for the restart button.
     uint64_t update_armed_until_ns_ = 0;    // The end of the confirmation time for the update pill.
     Font regular_, medium_;

@@ -622,6 +622,7 @@ TEST_CASE("each USB camera opens an options page that sends all of its settings 
 
     // The preview of the camera draws in the box at the left, and a preview of another camera does not.
     CameraPreview pv{cam.id, 40, 30, std::vector<uint8_t>(40 * 30, 200), 1};
+    s.active_camera = cam.id;
     s.preview = &pv;
     view.set_page(DashboardView::Page::CameraOptions);
     view.render(c, s, {}, std::nullopt);
@@ -638,6 +639,217 @@ TEST_CASE("each USB camera opens an options page that sends all of its settings 
     view.render(c, s, {}, std::nullopt);
     for (float y = 130; y < 600; y += 20)
         CHECK_FALSE(view.click({600, y}).output_setting);
+}
+
+TEST_CASE("camera crop edits a preview, clamps positions and only applies on save") {
+    DashboardView view;
+    REQUIRE(view.load_fonts(kFonts));
+    Canvas c(DashboardView::kWidth, DashboardView::kHeight);
+    Status s;
+    s.active_camera = "usb";
+    s.cameras.emplace_back("usb", "Face", "USB");
+    s.cameras.front().settings = {"mjpeg", 320, 240, 120};
+    CameraPreview pv{"usb", 320, 240, std::vector<uint8_t>(320 * 240, 180), 1, 320, 240};
+    pv.gray[120 * 320 + 160] = 213;   // Track one pixel across the two preview scales.
+    s.preview = &pv;
+    s.face_roi = {40, 0, 240, 240};
+    view.set_page(DashboardView::Page::CameraOptions);
+    view.set_options_camera("usb");
+    const auto click = [&](Point p) {
+        view.render(c, s, {}, std::nullopt);
+        return view.click(p);
+    };
+    const auto save = [&] {
+        auto result = click({1050, 670});
+        REQUIRE(result.output_setting);
+        CHECK(result.output_setting->first == "/pipelines/face/roi");
+        ++s.crop_response;   // Allow another save on the next render.
+        return nlohmann::json::parse(result.output_setting->second);
+    };
+    const auto at = [&](int x, int y) { return c.data()[(size_t(y) * DashboardView::kWidth + x) * 4]; };
+    CHECK_FALSE(click({380, 570}).output_setting);
+    REQUIRE(view.page() == DashboardView::Page::CameraCrop);
+    CHECK(at(256, 274) == 213);   // Camera Options, original size.
+    CHECK(view.wants_preview());
+    CHECK_FALSE(click({1050, 670}).output_setting);   // A clean draft cannot save.
+    CHECK(at(352, 346) == 213);   // Camera Crop, enlarged to 592 x 444.
+    CHECK(at(351, 346) == 180);
+    CHECK(at(70, 200) == 60);
+    CHECK(at(320, 200) == 180);
+    CHECK_FALSE(click({965, 235}).output_setting);   // Size down, still centered.
+    CHECK_FALSE(click({1080, 470}).output_setting);  // Move right by four pixels.
+    CHECK_FALSE(click({1080, 545}).output_setting);  // Move down.
+    CHECK(save() == nlohmann::json::array({48, 8, 232, 232}));
+    click({57, 125});
+    CHECK(save() == nlohmann::json::array({0, 0, 232, 232}));
+    click({647, 567});
+    CHECK(save() == nlohmann::json::array({88, 8, 232, 232}));
+    click({760, 665});   // Undo.
+    CHECK_FALSE(click({1050, 670}).output_setting);
+    click({1080, 310});  // Width only.
+    CHECK(save() == nlohmann::json::array({36, 0, 248, 240}));
+    click({965, 390});   // Height only.
+    CHECK(save() == nlohmann::json::array({36, 4, 248, 232}));
+    click({1050, 155});  // Full frame.
+    CHECK(save() == nlohmann::json::array());
+    CHECK_FALSE(click({60, 70}).output_setting);
+    CHECK(view.page() == DashboardView::Page::CameraOptions);
+    click({380, 570});
+    CHECK_FALSE(click({1050, 670}).output_setting);   // Opening again discards the draft.
+    s.face_roi = {};
+    click({800, 155});
+    CHECK(save() == nlohmann::json::array({40, 0, 240, 240}));
+    s.face_roi = {40, 0, 240, 240};
+    s.crop_save_failed = true;
+    CHECK(save() == nlohmann::json::array({40, 0, 240, 240}));
+    s.crop_save_failed = false;
+    s.active_camera.clear();
+    CHECK_FALSE(click({1050, 670}).output_setting);
+    s.active_camera = "usb";
+    pv.camera = "other";
+    CHECK_FALSE(click({965, 235}).redraw);
+    // A rotated high-resolution feed uses original oriented pixels, not the downscaled preview.
+    pv = {"usb", 225, 300, std::vector<uint8_t>(225 * 300, 180), 2, 480, 640};
+    click({800, 155});
+    CHECK(save() == nlohmann::json::array({0, 80, 480, 480}));
+    click({350, 560});
+    CHECK(save() == nlohmann::json::array({0, 160, 480, 480}));
+}
+
+TEST_CASE("camera crop keeps raw settings across rotation and handles delayed updates and rapid clicks") {
+    DashboardView view;
+    REQUIRE(view.load_fonts(kFonts));
+    Canvas c(DashboardView::kWidth, DashboardView::kHeight);
+    Status s;
+    s.active_camera = "usb";
+    CameraPreview pv{"usb", 240, 320, std::vector<uint8_t>(240 * 320, 120), 1, 240, 320, 1};
+    s.preview = &pv;
+    s.face_roi = {40, 0, 240, 240};
+    view.set_options_camera("usb");
+    view.set_page(DashboardView::Page::CameraCrop);
+    const auto render = [&] { view.render(c, s, {}, std::nullopt); };
+    const auto save = [&] { return view.click({1050, 670}).output_setting; };
+    const auto check = [&](const nlohmann::json &expected) {
+        auto out = save();
+        REQUIRE(out);
+        ++s.crop_response;
+        CHECK(nlohmann::json::parse(out->second) == expected);
+    };
+    render();
+    CHECK_FALSE(save());   // A crop that does not fit is not an edit.
+    s.crop_save_failed = true;
+    render();
+    check(s.face_roi.json());   // Retry exactly the original value.
+    s.crop_save_failed = false;
+    view.click({1050, 155});
+    render();
+    check(nlohmann::json::array());
+    pv = {"usb", 320, 240, std::vector<uint8_t>(320 * 240, 120), 2, 320, 240, 2};
+    render();
+    CHECK_FALSE(save());
+    s.face_roi = {48, 8, 224, 224}; // Late confirmation after reopening a clean editor.
+    render();
+    CHECK_FALSE(save());
+    view.click({1080, 470});
+    render();
+    view.click({1080, 470});
+    view.click({1080, 545});
+    check(nlohmann::json::array({56, 12, 224, 224}));
+    s.face_roi = {52, 8, 224, 224}; // Acknowledge an earlier edit, keep subsequent work.
+    render();
+    check(nlohmann::json::array({56, 12, 224, 224}));
+    ++pv.generation;   // Same id and size, new stream or orientation.
+    render();
+    CHECK_FALSE(save());
+    s.face_roi = {40, 0, 240, 240};
+    render();
+    for (int i = 0; i < 30; ++i)
+        view.click({965, 235});
+    render();
+    check(nlohmann::json::array({130, 90, 60, 60}));
+    for (int i = 0; i < 30; ++i)
+        view.click({1080, 235});
+    render();
+    CHECK_FALSE(save());  // Reached the centered 240 square again.
+    s.face_roi = {0, 0, 40, 40};
+    render();
+    view.click({965, 235});   // Below the editor minimum, minus cannot make it larger.
+    render();
+    CHECK_FALSE(save());
+    view.click({1080, 235});
+    render();
+    check(nlohmann::json::array({0, 0, 48, 48}));
+    view.click({60, 70});
+    CHECK_FALSE(save());  // The previous page's hit regions have been discarded.
+}
+
+TEST_CASE("camera crop preserves edits during a save and keeps full frame dynamic") {
+    DashboardView view;
+    REQUIRE(view.load_fonts(kFonts));
+    Canvas c(DashboardView::kWidth, DashboardView::kHeight);
+    Status s;
+    s.active_camera = "usb";
+    CameraPreview pv{"usb", 320, 240, std::vector<uint8_t>(320 * 240, 120), 1, 320, 240, 1, 10};
+    CHECK(pv.fresh(1'000'000'010ull));
+    CHECK_FALSE(pv.fresh(1'000'000'011ull));
+    s.preview = &pv;
+    view.set_options_camera("usb");
+    view.set_page(DashboardView::Page::CameraCrop);
+    const auto click = [&](float x, float y) {
+        view.render(c, s, {}, std::nullopt);
+        return view.click({x, y}).output_setting;
+    };
+    for (int y : {235, 310, 390}) {
+        click(965, y);
+        click(1080, y);
+        CHECK_FALSE(click(1050, 670));   // Still [] rather than fixed coordinates.
+    }
+    s.face_roi = {40, 0, 240, 240};
+    click(1080, 470);
+    auto first = click(1050, 670);
+    REQUIRE(first);
+    CHECK(first->second == "[44,0,240,240]");
+    CHECK_FALSE(view.click({1050, 670}).output_setting);
+    click(965, 470);   // Back to the original value while the request is in flight.
+    CHECK_FALSE(click(1050, 670));
+    s.face_roi = {44, 0, 240, 240};
+    ++s.crop_response;
+    auto second = click(1050, 670);
+    REQUIRE(second);
+    CHECK(second->second == "[40,0,240,240]");
+    s.crop_rejected = true;
+    ++s.crop_response;
+    auto retry = click(1050, 670);
+    REQUIRE(retry);
+    CHECK(retry == second);
+    ++pv.generation;
+    ++s.crop_response;
+    CHECK_FALSE(click(1050, 670));  // A new stream discards the draft.
+    s.crop_rejected = false;
+    s.crop_save_failed = true;
+    auto save = click(1050, 670);
+    REQUIRE(save);
+    CHECK(save->second == "[44,0,240,240]");
+    ++s.crop_response;
+    s.crop_rejected = true;  // The failed save was followed by a rejected retry.
+    view.render(c, s, {}, std::nullopt);
+    view.click({1080, 470});
+    CHECK_FALSE(view.click({1050, 670}).output_setting); // The old Retry button cannot submit the new edit.
+    click(760, 665);   // Undo the edit, then retry the applied value.
+    CHECK(click(1050, 670) == save);
+    ++s.crop_response;
+    s.crop_rejected = false;
+    s.crop_save_failed = false;
+    CHECK_FALSE(click(1050, 670));
+    click(1050, 155);  // Full frame.
+    auto full = click(1050, 670);
+    REQUIRE(full);
+    CHECK(full->second == "[]");
+    click(965, 310);
+    click(1080, 310);
+    s.face_roi = {};
+    ++s.crop_response;
+    CHECK_FALSE(click(1050, 670));  // A full-frame round trip during the save stays [].
 }
 
 TEST_CASE("the eye page opens the Data Sources and Modifiers pages, and back returns to it") {

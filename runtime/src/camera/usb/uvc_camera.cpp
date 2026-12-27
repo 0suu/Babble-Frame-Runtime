@@ -22,12 +22,39 @@ constexpr unsigned kTimeoutMs = 1000;
 
 }
 
+std::optional<Info> camera_info(const usb::Found &found) {
+    if (found.paper_face)
+        return paper::face_info();
+    const auto desc = usb::config_descriptor(found);
+    return parse_config(desc.data(), desc.size());
+}
+
 Camera::~Camera() { close(); }
 
 bool Camera::open(const usb::Found &found, const Mode &mode, std::string *error) {
     close();
     if (!dev_.open(found, error))
         return false;
+    info_ = {};
+    probe_ = {};
+    if (paper::is_face(found)) {
+        if (!paper::start(dev_, error)) {
+            close();
+            return false;
+        }
+        paper_ = std::make_unique<paper::JpegStream>();
+        info_ = paper::face_info();
+        format_ = FormatKind::Mjpeg;
+        frame_ = info_.formats.front().frames.front();
+        probe_.frame_interval = frame_.default_interval;
+        probe_.max_video_frame_size = frame_.max_frame_bytes;
+        probe_.max_payload_transfer_size = 16384;
+        reader_ = std::make_unique<usb::BulkReader>(dev_, info_.endpoint, probe_.max_payload_transfer_size);
+        if (reader_->start(error))
+            return true;
+        close();
+        return false;
+    }
     const auto config = dev_.config_descriptor();
     auto info = parse_config(config.data(), config.size(), error);
     if (!info) {
@@ -168,9 +195,18 @@ bool Camera::open(const usb::Found &found, const Mode &mode, std::string *error)
 bool Camera::read(int timeout_ms, const std::function<void(const uint8_t *, size_t)> &on_frame, std::string *error) {
     if (!reader_)
         return false;
+    if (paper_ && paper_->stalled()) {
+        if (error)
+            *error = "PowerHub face: no usable JPEG in 3 seconds";
+        return false;
+    }
     return reader_->wait(
         timeout_ms,
         [&](const uint8_t *data, size_t size) {
+            if (paper_) {
+                paper_->feed(data, size, on_frame);
+                return;
+            }
             if (iso_alt_) {   // Each isochronous packet is one payload.
                 if (assembler_.push(data, size)) {
                     auto &frame = assembler_.frame();
@@ -194,7 +230,10 @@ void Camera::close() {
         reader_.reset();
     }
     if (dev_.is_open()) {
-        if (iso_alt_) {
+        if (paper_) {
+            paper::stop(dev_);
+            paper_.reset();
+        } else if (iso_alt_) {
             dev_.set_interface(info_.stream_iface, 0);   // Alt 0 stops an isochronous stream.
         } else if (info_.endpoint) {
             dev_.clear_halt(info_.endpoint);   // A halt on a bulk streaming endpoint stops the stream (UVC 1.1, 2.4.3.2.2).

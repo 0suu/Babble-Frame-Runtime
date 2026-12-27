@@ -5,9 +5,11 @@
 #include "defaults_json.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <fstream>
 #include <optional>
 #include <sstream>
+#include <unistd.h>
 
 namespace {
 const babble::log::Logger LOG("config");
@@ -150,43 +152,75 @@ std::filesystem::path default_settings_file() { return paths::config_dir() / "se
 bool save_setting(const std::filesystem::path &settings_file, const json::json_pointer &where, const json &value,
                   std::string *error) {
     json doc = json::object();
+    std::string broken;
     {
         std::ifstream in(settings_file);
+        std::error_code read_error;
+        if (!in && std::filesystem::symlink_status(settings_file, read_error).type() !=
+                       std::filesystem::file_type::not_found) {
+            if (error)
+                *error = "cannot read " + settings_file.string();
+            return false;
+        }
         if (in) {
-            std::stringstream ss;
-            ss << in.rdbuf();
+            std::string text;
+            char chunk[4096];
+            while (in.read(chunk, sizeof chunk) || in.gcount() > 0)
+                text.append(chunk, size_t(in.gcount()));
+            if (in.bad() || !in.eof()) {
+                if (error)
+                    *error = "cannot read " + settings_file.string();
+                return false;
+            }
             std::string parse_error;
-            auto parsed = parse_json(ss.str(), &parse_error);
+            auto parsed = parse_json(text, &parse_error);
             if (parsed && parsed->is_object()) {
                 doc = std::move(*parsed);
             } else {
-                // Keep the broken file for inspection so that the saved settings are not lost.
-                std::filesystem::path bad = settings_file;
-                bad += ".bad";
-                std::error_code ec;
-                std::filesystem::rename(settings_file, bad, ec);
-                LOG.warn("config: %s was unreadable (%s); moved it to %s and started a new one", settings_file.c_str(),
-                         parsed ? "top level is not an object" : parse_error.c_str(), bad.c_str());
+                broken = parsed ? "top level is not an object" : parse_error;
             }
         }
     }
-    doc[where] = value;
-    std::filesystem::path tmp = settings_file;
-    tmp += ".tmp";
-    {
-        std::ofstream out(tmp, std::ios::trunc);
-        out << doc.dump(2) << "\n";
-        if (!out) {
-            if (error)
-                *error = "cannot write " + tmp.string();
-            return false;
-        }
+    try {
+        doc[where] = value;
+    } catch (const json::exception &e) {
+        if (error)
+            *error = e.what();
+        return false;
     }
+    // A private file in the same directory preserves the original until the replacement is complete.
+    const std::string data = doc.dump(2) + "\n";
+    std::string tmp = settings_file.string() + ".tmp.XXXXXX";
+    const int fd = ::mkstemp(tmp.data());
+    if (fd < 0) {
+        if (error)
+            *error = "cannot create temporary file for " + settings_file.string();
+        return false;
+    }
+    const auto fail = [&](const std::string &message) {
+        ::unlink(tmp.c_str());
+        if (error)
+            *error = message;
+        return false;
+    };
+    const auto written = ::write(fd, data.data(), data.size());
+    if (::close(fd) != 0 || written != ssize_t(data.size()))
+        return fail("cannot write " + tmp);
     std::error_code ec;
+    if (!broken.empty()) {
+        std::filesystem::path bad = settings_file;
+        bad += ".bad";
+        if (std::filesystem::is_regular_file(bad, ec))
+            bad += "." + tmp.substr(tmp.size() - 6);
+        // copy_file with its default options never replaces an existing backup.
+        if (!std::filesystem::copy_file(settings_file, bad, ec))
+            return fail("cannot back up " + settings_file.string() + ": " + ec.message());
+        LOG.warn("config: %s was unreadable (%s); copied it to %s", settings_file.c_str(), broken.c_str(), bad.c_str());
+    }
     std::filesystem::rename(tmp, settings_file, ec);
-    if (ec && error)
-        *error = ec.message();
-    return !ec;
+    if (ec)
+        return fail(ec.message());
+    return true;
 }
 
 ConfigLoad load_config(const std::optional<std::filesystem::path> &user_file_override,

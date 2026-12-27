@@ -449,6 +449,24 @@ TEST_CASE("the mono face pipeline crops the ROI and rotates before resizing") {
     for (float v : in)
         REQUIRE(v == doctest::Approx(200.0f / 255.0f));
 
+    // A dashboard change affects the next frame without starting the model or the USB source again.
+    using nlohmann::json;
+    CHECK(roi->set_option("roi", json::array()));
+    roi->prepare(f, in.data());
+    CHECK(in.front() == 0);
+    CHECK(roi->set_option("roi", json::array({50, 60, 100, 100})));
+    CHECK(roi->set_option("roi", json::array({50.0, 60, 100, 100})));
+    for (uint32_t side : {1023u, 1024u, 1025u})
+        CHECK(FaceRoi{}.resolved(side, 720).w == std::min(side, 1024u));
+    CHECK_FALSE(roi->set_option("other", json::array()));
+    for (const auto &bad : {json("bad"), json::array({1, 2}), json::array({-1, 0, 2, 2}),
+                            json::array({1.5, 1, 5, 5}), json::array({0, 0, 0, 2}),
+                            json::array({4294967295u, 0, 99, 99})})
+        CHECK_FALSE(roi->set_option("roi", bad));
+    roi->prepare(f, in.data());
+    CHECK(in.front() == doctest::Approx(200.0f / 255.0f));
+    CHECK(in.back() == doctest::Approx(200.0f / 255.0f));
+
     // A ROI outside the image falls back to the whole image, as in Baballonia.
     auto outside = make({{"roi", {200, 200, 100, 100}}});
     outside->prepare(f, in.data());

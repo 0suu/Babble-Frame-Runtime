@@ -17,13 +17,14 @@ struct Found {
     std::string node;       // An example is /dev/bus/usb/001/003.
     uint16_t vendor = 0, product = 0;
     std::string manufacturer, product_name, serial;
+    bool paper_face = false;   // Snapshot from list_cameras(). Recheck the device before starting CDC.
 };
 
 // Returns the USB devices with this vendor:product id, and product 0 matches all products.
 std::vector<Found> find(uint16_t vendor, uint16_t product);
 
-// Returns all connected devices that have a UVC video streaming interface.
-std::vector<Found> list_uvc();
+// Returns all connected devices that have a supported camera stream.
+std::vector<Found> list_cameras();
 // Returns all connected USB devices for diagnostics.
 std::vector<Found> list_all();
 
