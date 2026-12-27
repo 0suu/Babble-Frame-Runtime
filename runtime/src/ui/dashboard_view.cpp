@@ -229,6 +229,8 @@ void DashboardView::render(Canvas &c, const Status &status, const std::vector<Ch
         render_outputs(c, status);
     } else if (page_ == Page::CameraOptions) {
         render_camera_options(c, status);
+    } else if (page_ == Page::CameraCrop) {
+        render_camera_crop(c, status);
     } else if (page_ == Page::CameraResolution) {
         render_camera_resolution(c, status);
     } else {
@@ -981,10 +983,45 @@ void DashboardView::render_cameras(Canvas &c, const std::vector<Choice> &choices
         regular_.draw(c, kMargin, y + 40, "No USB cameras found. Connect a camera, then select Refresh.", 26, kMuted);
 }
 
+// Keep the entire feed visible while showing which pixels go to the face model.
+static Rect draw_crop_preview(Canvas &c, const CameraPreview &pv, Rect box, FaceRoi crop, bool enlarge) {
+    const float scale = enlarge ? std::min(box.w / pv.width, box.h / pv.height) : 1.f;
+    const int w = std::max(1, int(pv.width * scale)), h = std::max(1, int(pv.height * scale));
+    const int x = int(box.x + (box.w - w) * .5f), y = int(box.y + (box.h - h) * .5f);
+    const Rect image{float(x), float(y), float(w), float(h)};
+    const int fw = pv.frame_width > 0 ? pv.frame_width : pv.width;
+    const int fh = pv.frame_height > 0 ? pv.frame_height : pv.height;
+    crop = crop.resolved(fw, fh);
+    const float sx = image.w / fw, sy = image.h / fh;
+    Rect window{crop.x * sx, crop.y * sy, crop.w * sx, crop.h * sy};
+    for (int row = 0; row < h; row++) {
+        const auto *src = &pv.gray[size_t(row * pv.height / h) * pv.width];
+        for (int col = 0; col < w; col++) {
+            const uint8_t gray = src[col * pv.width / w];
+            const uint8_t value = window.contains(col + .5f, row + .5f) ? gray : uint8_t(gray / 3);
+            c.blend(x + col, y + row, {value, value, value}, 1.f);
+        }
+    }
+    window.x += image.x;
+    window.y += image.y;
+    c.stroke_rect(window, Color::hex(0x45bdff), 2, enlarge ? 4 : 3);
+    return image;
+}
+
+static const char *crop_error(const Status &s) {
+    if (s.crop_rejected && s.crop_save_failed)
+        return "Not applied. Current crop unsaved.";
+    if (s.crop_rejected)
+        return "Last crop not applied.";
+    return s.crop_save_failed ? "Crop active, save failed." : nullptr;
+}
+
 // Draws the options of one USB camera: a live preview at the left, and rotation, flips, format, resolution and frame
 // rate at the right.
 void DashboardView::render_camera_options(Canvas &c, const Status &s) {
     const float W = float(c.width());
+    if (const auto *error = crop_error(s))
+        regular_.draw(c, 160, 665, error, 22, kRed);
     const auto it = std::find_if(s.cameras.begin(), s.cameras.end(),
                                  [&](const UsbCamera &cam) { return cam.id == options_camera_; });
     if (it == s.cameras.end()) {
@@ -1001,18 +1038,9 @@ void DashboardView::render_camera_options(Canvas &c, const Status &s) {
     // The preview box has the 4:3 shape of most cameras, and the image keeps its own shape inside it.
     const Rect box{kMargin, 124, 400, 300};
     c.fill_rect(box, kPanel, 6);
-    const CameraPreview *pv = s.preview && s.preview->camera == cam.id && !s.preview->gray.empty() ? s.preview : nullptr;
-    if (pv) {
-        Image img;
-        img.width = pv->width;
-        img.height = pv->height;
-        img.rgba.resize(size_t(pv->width) * pv->height * 4);
-        for (size_t i = 0; i < pv->gray.size(); i++) {
-            uint8_t *px = &img.rgba[i * 4];
-            px[0] = px[1] = px[2] = pv->gray[i];
-            px[3] = 255;
-        }
-        c.image(img, int(box.x + (box.w - float(pv->width)) / 2), int(box.y + (box.h - float(pv->height)) / 2), 4);
+    const CameraPreview *pv = cam.id == s.active_camera && s.preview && s.preview->camera == cam.id ? s.preview : nullptr;
+    if (pv && pv->width > 0 && pv->height > 0 && pv->gray.size() == size_t(pv->width) * pv->height) {
+        draw_crop_preview(c, *pv, box, s.face_roi, false);
     } else {
         const std::string note = cam.id == s.active_camera ? "Waiting for the camera\u2026" : "No preview";
         medium_.draw(c, box.x + (box.w - medium_.measure(note, 24)) / 2, box.y + box.h / 2 + 8, note, 24, kMuted);
@@ -1024,7 +1052,7 @@ void DashboardView::render_camera_options(Canvas &c, const Status &s) {
         info += "  \u00b7  " + std::to_string(cur.fps) + " fps";
     regular_.draw(c, box.x, box.y + box.h + 34, fit(regular_, info, 22, box.w), 22, kText);
     const std::string hint = cam.id == s.active_camera
-                                 ? "The image after rotation and flips, as the model sees it."
+                                 ? "The blue frame shows the area used for mouth tracking."
                                  : "The preview shows while this camera is in use. Select it on the camera list.";
     // Break the hint into lines that fit under the box.
     float hy = box.y + box.h + 66;
@@ -1047,6 +1075,11 @@ void DashboardView::render_camera_options(Canvas &c, const Status &s) {
     }
     if (!line.empty())
         regular_.draw(c, box.x, hy, line, 20, kMuted);
+
+    if (cam.id == s.active_camera) {
+        const Rect r = render_button(c, box.x + box.w, 544, "Camera Crop", true);
+        hits_.push_back({Hit::OpenCrop, r});
+    }
 
     auto emit = [&](const Rect &r, UsbCamera::Settings next) {
         fit_mode(cam, next);
@@ -1143,6 +1176,117 @@ void DashboardView::render_camera_options(Canvas &c, const Status &s) {
     });
 }
 
+FaceRoi DashboardView::adjusted_crop(Hit::Kind kind, int dir) const {
+    const int w = crop_width_, h = crop_height_;
+    const int side = std::min({w, h, FaceRoi::max_side});
+    if (kind == Hit::CropUndo)
+        return crop_saved_;
+    if (kind == Hit::CropFull)
+        return {};
+    if (kind == Hit::CropSquare)
+        return {uint32_t((w - side) / 2), uint32_t((h - side) / 2), uint32_t(side), uint32_t(side)};
+
+    const FaceRoi r = crop_draft_.resolved(w, h);
+    const int step = std::max(1, side / 60);
+    const int min_size = std::max(1, side / 4);
+    const auto delta = [&](int size, int limit) {
+        return dir > 0 ? std::min(2 * step, std::min(limit, FaceRoi::max_side) - size)
+                       : -std::clamp(size - min_size, 0, 2 * step);
+    };
+    int dw = kind == Hit::CropWidth || kind == Hit::CropSize ? delta(r.w, w) : 0;
+    int dh = kind == Hit::CropHeight || kind == Hit::CropSize ? delta(r.h, h) : 0;
+    if (kind == Hit::CropSize)
+        dw = dh = dir > 0 ? std::min(dw, dh) : std::max(dw, dh);
+    const int dx = kind == Hit::CropX ? dir * step : 0, dy = kind == Hit::CropY ? dir * step : 0;
+    const int nw = int(r.w) + dw, nh = int(r.h) + dh;
+    const int x = std::clamp(int(r.x) + dx - dw / 2, 0, w - nw);
+    const int y = std::clamp(int(r.y) + dy - dh / 2, 0, h - nh);
+    const FaceRoi next{uint32_t(x), uint32_t(y), uint32_t(nw), uint32_t(nh)};
+    if (!crop_saved_.w && next == FaceRoi{}.resolved(w, h))
+        return {};   // Returning to the default area should keep tracking the full frame at other resolutions.
+    return next == r ? crop_draft_ : next;
+}
+
+void DashboardView::render_camera_crop(Canvas &c, const Status &s) {
+    render_back(c, "Camera Crop");
+    const auto *error = crop_error(s);
+    const auto *pv = s.preview;
+    if (!pv || pv->camera != options_camera_ || s.active_camera != options_camera_ ||
+        pv->width <= 0 || pv->height <= 0 || pv->gray.size() != size_t(pv->width) * pv->height ||
+        pv->frame_width <= 0 || pv->frame_height <= 0) {
+        regular_.draw(c, kMargin, 200, "Waiting for the selected USB camera to stream.", 25, kMuted);
+        if (error)
+            regular_.draw(c, kMargin, 250, error, 22, kRed);
+        return;
+    }
+    const int w = pv->frame_width, h = pv->frame_height;
+    // Wait for the main thread to confirm a save. Editing back to the old value is still an edit until then.
+    if (crop_response_ != s.crop_response) {
+        if (crop_pending_ && !s.face_roi.w && crop_draft_ == FaceRoi{}.resolved(w, h))
+            crop_draft_ = {};
+        crop_pending_ = false;
+    }
+    crop_response_ = s.crop_response;
+    if (crop_width_ != w || crop_height_ != h || crop_generation_ != pv->generation)
+        crop_edited_ = false;
+    if (!crop_edited_)
+        crop_draft_ = s.face_roi;
+    crop_saved_ = s.face_roi;
+    if (!crop_pending_ && crop_draft_ == crop_saved_)
+        crop_edited_ = false;
+    crop_width_ = w;
+    crop_height_ = h;
+    crop_generation_ = pv->generation;
+    const FaceRoi r = crop_draft_.resolved(w, h);
+    const Rect box{kMargin, 124, 592, 444};
+    c.fill_rect(box, kPanel, 6);
+    const Rect image = draw_crop_preview(c, *pv, box, r, true);
+    hits_.push_back({Hit::CropPosition, image});
+    const bool changed = crop_draft_ != crop_saved_;
+    const std::string summary = size_label(r.w, r.h) + " px   /   " + size_label(w, h) + " px";
+    medium_.draw(c, kMargin, 610, summary, 26, kText);
+    regular_.draw(c, 160, 660, "Select a point to center the crop.", 22, kText);
+    regular_.draw(c, 160, 695, "Back discards unsaved changes.", 21, kMuted);
+
+    // All edit buttons only change the draft. Saving sends a single coherent ROI to the inference thread.
+    auto edit = [&](Rect b, const std::string &text, Hit::Kind kind, int direction = 0) {
+        const bool enabled = adjusted_crop(kind, direction) != crop_draft_;
+        c.fill_rect(b, !enabled ? kPanel : hovered(b) ? kOnCardHover : kOnCard, 6);
+        const float px = text.size() == 1 ? 32.f : 24.f;
+        medium_.draw(c, b.x + (b.w - medium_.measure(text, px)) / 2,
+                     b.y + (b.h + medium_.cap_height(px)) / 2, text, px, enabled ? kText : kGrey);
+        hits_.push_back({kind, b, 0, double(direction)});
+    };
+    edit({676, 124, 228, 64}, "Center square", Hit::CropSquare);
+    edit({916, 124, 228, 64}, std::max(w, h) > FaceRoi::max_side ? "Default area" : "Full frame", Hit::CropFull);
+    auto row = [&](float top, const std::string &name, const std::string &value,
+                   Hit::Kind kind, const std::string &less = "-", const std::string &more = "+") {
+        c.fill_rect({676, top, 468, 70}, kCard, 6);
+        medium_.draw(c, 694, top + 44, name, 24, kText);
+        regular_.draw(c, 898 - regular_.measure(value, 23), top + 43, value, 23, kMuted);
+        edit({912, top + 5, 106, 60}, less, kind, -1);
+        edit({1030, top + 5, 106, 60}, more, kind, 1);
+    };
+    row(200, "Size", "", Hit::CropSize);
+    row(278, "Width", std::to_string(r.w), Hit::CropWidth);
+    row(356, "Height", std::to_string(r.h), Hit::CropHeight);
+    row(434, "X", std::to_string(r.x), Hit::CropX, "Left", "Right");
+    row(512, "Y", std::to_string(r.y), Hit::CropY, "Up", "Down");
+    regular_.draw(c, 676, 616, error ? error : "Applies to USB mouth tracking.", 21, error ? kRed : kMuted);
+    if (crop_pending_) {
+        medium_.draw(c, 676, 680, "Applying crop...", 24, kMuted);
+    } else if (changed || s.crop_save_failed) {
+        const char *label = s.crop_session_only ? "Apply for now" : changed ? "Apply & Save" : "Retry save";
+        hits_.push_back({changed ? Hit::SaveCrop : Hit::RetryCrop, render_button(c, 1144, 638, label, true)});
+        if (changed)
+            edit({676, 638, 174, 64}, "Undo", Hit::CropUndo);
+    } else if (s.crop_rejected) {
+        medium_.draw(c, 676, 680, "Select the crop again.", 24, kText);
+    } else {
+        medium_.draw(c, 676, 680, "Current crop is active", 24, kGreen);
+    }
+}
+
 // Draws the frame sizes of the format that the camera uses, as a list with a check mark at the current size.
 void DashboardView::render_camera_resolution(Canvas &c, const Status &s) {
     const float W = float(c.width());
@@ -1225,6 +1369,7 @@ int DashboardView::hit_at(std::optional<Point> p) const {
 
 DashboardView::ClickResult DashboardView::click(Point p) {
     ClickResult out;
+    const Page before = page_;
     for (const Hit &h : hits_) {
         if (!h.rect.contains(p.x, p.y))
             continue;
@@ -1237,7 +1382,7 @@ DashboardView::ClickResult DashboardView::click(Point p) {
         case Hit::Back:
             restart_armed_until_ns_ = 0;
             page_ = page_ == Page::EyeSources || page_ == Page::EyeModifiers ? Page::Eye
-                    : page_ == Page::CameraResolution ? Page::CameraOptions
+                    : page_ == Page::CameraResolution || page_ == Page::CameraCrop ? Page::CameraOptions
                     : page_ == Page::CameraOptions  ? Page::Cameras
                     : page_ == Page::Cameras        ? Page::Mouth
                     : page_ == Page::Settings       ? Page::Home
@@ -1315,6 +1460,50 @@ DashboardView::ClickResult DashboardView::click(Point p) {
             page_ = Page::CameraResolution;
             out.redraw = true;
             break;
+        case Hit::OpenCrop:
+            crop_width_ = crop_height_ = 0;
+            page_ = Page::CameraCrop;
+            out.redraw = true;
+            break;
+        case Hit::CropSquare:
+        case Hit::CropFull:
+        case Hit::CropSize:
+        case Hit::CropWidth:
+        case Hit::CropHeight:
+        case Hit::CropX:
+        case Hit::CropY:
+        case Hit::CropUndo: {
+            const auto next = adjusted_crop(h.kind, int(h.value));
+            if (next != crop_draft_) {
+                crop_draft_ = next;
+                crop_edited_ = true;
+            }
+            out.redraw = true;
+            break;
+        }
+        case Hit::RetryCrop:
+        case Hit::SaveCrop:
+            // A retry must never submit an edit queued after the failed value was drawn.
+            if (crop_pending_ || (h.kind == Hit::RetryCrop) != (crop_draft_ == crop_saved_))
+                break;
+            crop_pending_ = true;
+            out.output_setting = std::make_pair("/pipelines/face/roi", crop_draft_.json().dump());
+            out.redraw = true;
+            break;
+        case Hit::CropPosition: {
+            auto r = crop_draft_.resolved(crop_width_, crop_height_);
+            const auto initial = r;
+            r.x = std::clamp(int((p.x - h.rect.x) * crop_width_ / h.rect.w) - int(r.w / 2),
+                             0, crop_width_ - int(r.w));
+            r.y = std::clamp(int((p.y - h.rect.y) * crop_height_ / h.rect.h) - int(r.h / 2),
+                             0, crop_height_ - int(r.h));
+            if (r != initial) {
+                crop_draft_ = r;
+                crop_edited_ = true;
+            }
+            out.redraw = true;
+            break;
+        }
         case Hit::OpenEyeSources:
         case Hit::OpenEyeModifiers:
             page_ = h.kind == Hit::OpenEyeSources ? Page::EyeSources : Page::EyeModifiers;
@@ -1349,6 +1538,8 @@ DashboardView::ClickResult DashboardView::click(Point p) {
         }
         break;
     }
+    if (page_ != before)
+        hits_.clear();
     return out;
 }
 
