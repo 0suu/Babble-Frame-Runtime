@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Installs the newest Babble Frame Runtime release on the Steam Frame. The one
-# line on the website, run in Konsole in the headset's Desktop Mode:
+# Installs the newest release of the unofficial Paper Tracker fork on Steam Frame.
+# Run in Konsole in the headset's Desktop Mode:
 #
-#   curl -fsSL https://raw.githubusercontent.com/Project-Babble/Babble-Frame-Runtime/main/tools/get.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/0suu/Babble-Frame-Runtime/V1.4-Release-3/tools/get.sh | bash
 #
 # Options, after "bash -s --" when piped (curl ... | bash -s -- --no-restart):
 #   --version TAG  install that release (e.g. V1.0-Alpha-1) instead of the newest
@@ -19,7 +19,7 @@ set -euo pipefail
 
 # The last line calls main(), so that an incomplete download does not run part of the script.
 main() {
-  local repo="${BABBLE_REPO:-Project-Babble/Babble-Frame-Runtime}"
+  local repo="${BABBLE_REPO:-0suu/Babble-Frame-Runtime}"
   local api="${BABBLE_API_URL:-https://api.github.com/repos/${repo}/releases?per_page=30}"
   local want="" prerelease=0
   local install_args=()
@@ -44,7 +44,7 @@ main() {
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/babble-get.XXXXXX")"
   trap 'rm -rf "$tmp"' EXIT
 
-  echo "Finding the newest Babble Frame Runtime release..."
+  echo "Finding the newest Babble Frame Runtime release from $repo..."
   curl -fsSL -A babble-get "$api" -o "$tmp/releases.json" ||
     { echo "Couldn't reach GitHub ($api). Check the headset's network and try again." >&2; return 1; }
 

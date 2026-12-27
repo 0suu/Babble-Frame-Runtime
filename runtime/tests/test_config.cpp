@@ -21,6 +21,7 @@ TEST_CASE("built-in defaults parse and carry the key settings") {
     REQUIRE_MESSAGE(d.has_value(), err);
     CHECK((*d)["sources"]["eye"]["ctrl_base_candidates"].size() == 2);
     CHECK((*d)["sources"]["eye"]["rate_divisor"] == 1);
+    CHECK((*d)["update"]["repo"] == "0suu/Babble-Frame-Runtime");
     // Every profile has dataset recording, with the recorder and the settings of the capture app.
     CHECK((*d)["sinks"]["record"]["type"] == "record");
     CHECK((*d)["sinks"]["record"]["encoder"][0] == "ffmpeg");

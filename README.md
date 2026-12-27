@@ -1,3 +1,69 @@
+# Paper Tracker + PowerHub on Steam Frame
+
+[日本語](#日本語) · [English](#english)
+
+## 日本語
+
+Steam Frame上で動くBabble Frame Runtime（BFR）で、Paper TrackerのMouthTrackerをPowerHub経由で使えるようにした非公式forkです。
+
+**このforkの主目的は、私が年末年始を快適に過ごすことです。**
+
+Paper Trackerチームからは、[Steam Frameへの公式対応を進めているとの発表](https://x.com/Tracker_Paper/status/2127691566336934390)がありました。そう遠くないうちに使えるようになると期待しています。公式対応が来たら、私もそちらに乗り換えるつもりです。それまでのつなぎという前提で、使ってみるなり、手元のAIエージェントにこのリポジトリを読ませるなりしてください。
+
+### このforkのインストール
+
+Steam Frameをデスクトップモードに切り替え、Konsoleを開いて次の1行を貼り付けてください。SteamVRが起動中なら再起動するので、先にゲームを終了してください。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/0suu/Babble-Frame-Runtime/V1.4-Release-3/tools/get.sh | bash
+```
+
+[このforkの最新リリース](https://github.com/0suu/Babble-Frame-Runtime/releases/latest)をダウンロードし、SHA-256を確認してインストールします。既存のBabbleの設定は引き継ぎ、SteamVRで使用するドライバーをこのforkに切り替えます。以後、Babbleタブの更新先もこのforkになります。
+
+Babbleタブ左上のバージョン番号の後ろに **· Paper Tracker** と表示されれば導入完了です。Project Babbleの公式版に戻すときは、下の [Install](#install) のコマンドを実行してください。
+
+### 接続と画角調整
+
+`MouthTracker ↔ [Face] PowerHub [Headset] ↔ Steam Frame（背面USB-C）`
+
+動作を確認したのは、Face Air 2.0とPowerHub 2.0（ともにFW9）の組み合わせです。
+
+1. Steam FrameのSteamVRダッシュボードで **Babble → Settings → Mouth Tracking → USB Camera** を開きます。
+2. 使用中の **Paper_Tracker Face Air 2.0** の右端にある **›** を押し、プレビュー下の **Camera Crop** を選びます。
+3. 口を大きく開けたときに、鼻先が青枠の上端近くに、あごの先が下端ぎりぎりに収まるように調整し、**Apply & Save** を押してください。
+
+## English
+
+This unofficial fork of Babble Frame Runtime (BFR) lets you use the Paper Tracker MouthTracker through a PowerHub directly on Steam Frame.
+
+**My main goal with this fork is to enjoy a hassle-free New Year’s break.**
+
+The Paper Tracker team has [announced that it’s working on official Steam Frame support](https://x.com/Tracker_Paper/status/2127691566336934390). I hope it’ll be available soon, and I plan to switch over as soon as it is. In the meantime, feel free to use this fork or point your AI agent at the code. Just keep in mind that it’s a stopgap.
+
+### Install this fork
+
+Switch Steam Frame to Desktop Mode, open Konsole and paste the following line. Close your game first, since the installer restarts SteamVR if it is running.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/0suu/Babble-Frame-Runtime/V1.4-Release-3/tools/get.sh | bash
+```
+
+The installer downloads [the latest release of this fork](https://github.com/0suu/Babble-Frame-Runtime/releases/latest), verifies its SHA-256 checksum and switches SteamVR to this driver. It keeps your Babble settings. The Babble tab will also check this fork for updates.
+
+Look for **· Paper Tracker** after the version number at the top left of the Babble tab. To switch back to the official Project Babble release, run the command under [Install](#install) below.
+
+### Connection and camera crop
+
+`MouthTracker ↔ [Face] PowerHub [Headset] ↔ Steam Frame (rear USB-C port)`
+
+I tested this with a Face Air 2.0 and a PowerHub 2.0, both running firmware version 9.
+
+1. On Steam Frame, open **Babble → Settings → Mouth Tracking → USB Camera** in the SteamVR dashboard.
+2. Select **›** at the right end of the active **Paper_Tracker Face Air 2.0** row, then select **Camera Crop** below the preview.
+3. Open your mouth wide. Adjust the blue box so the tip of your nose is near the top and the bottom of your chin is just inside the lower edge. Select **Apply & Save**.
+
+---
+
 <p align="center"><img src="runtime/resources/icons/bfr_logo_128.png" alt="Babble Frame Runtime" width="128"></p>
 
 # Babble Frame Runtime

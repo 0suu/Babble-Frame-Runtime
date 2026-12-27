@@ -247,7 +247,7 @@ void DashboardView::render_home(Canvas &c, const Status &s) {
         title_x += logo_small_->width + 16;
     }
     medium_.draw(c, title_x, 78, "Babble Frame Runtime", 32, kText);
-    regular_.draw(c, title_x, 108, BABBLE_VERSION_DISPLAY, 20, kMuted);
+    regular_.draw(c, title_x, 108, BABBLE_VERSION_DISPLAY " \u00b7 Paper Tracker", 20, kMuted);
     render_update_pill(c, title_x + medium_.measure("Babble Frame Runtime", 32) + 20, 78, s.update);
 
     render_eye(c, kMargin, 146, "Left Eye", s.eyes[0]);
