@@ -139,6 +139,73 @@ TEST_CASE("settings.json layers over config.json and save_setting keeps other va
     fs::remove_all(dir);
 }
 
+TEST_CASE("a camera crop can override a manual ROI, reset to full, and retry after a save error") {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / ("babble_roi_test_" + std::to_string(getpid()));
+    fs::create_directories(dir);
+    const auto user = dir / "config.json", settings = dir / "settings.json";
+    const json::json_pointer ptr("/pipelines/face/roi");
+    const json crop = json::array({48, 8, 224, 224});
+    std::ofstream(user) << R"({"pipelines":{"face":{"roi":[40,0,240,240]}}})";
+    std::ofstream(settings) << R"({"pipelines":{"face":0}})";
+    std::string err;
+    CHECK_FALSE(save_setting(settings, ptr, crop, &err));
+    CHECK_FALSE(err.empty());
+    std::ofstream(settings) << R"({"other":23})";
+    REQUIRE(save_setting(settings, ptr, crop, &err));
+    CHECK(load_config(user, settings).config.at(ptr) == crop);
+    CHECK_FALSE(save_setting(dir / "missing" / "settings.json", ptr, json::array(), &err));
+    CHECK(load_config(user, settings).config.at(ptr) == crop);
+    fs::create_symlink(settings, dir / "settings.json.tmp");
+    REQUIRE(save_setting(settings, ptr, json::array(), &err));
+    CHECK(fs::is_regular_file(fs::symlink_status(settings)));
+    CHECK(fs::is_symlink(dir / "settings.json.tmp"));
+    auto cl = load_config(user, settings);
+    CHECK(cl.config.at(ptr) == json::array());
+    CHECK(cl.config.at("other") == 23);
+    fs::remove_all(dir);
+}
+
+TEST_CASE("a failed settings read or backup never replaces the original") {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / ("babble_roi_io_" + std::to_string(getpid()));
+    const auto file = dir / "settings.json", bad = dir / "settings.json.bad";
+    const json::json_pointer ptr("/pipelines/face/roi");
+    std::string err;
+    fs::create_directories(file);
+    CHECK_FALSE(save_setting(file, ptr, json::array(), &err));
+    CHECK(err.starts_with("cannot read"));
+    REQUIRE(fs::is_directory(file));
+    CHECK_FALSE(fs::exists(bad));
+    fs::remove(file);
+    std::ofstream(file) << "{broken";
+    fs::create_directory(bad);
+    CHECK_FALSE(save_setting(file, ptr, json::array(), &err));
+    CHECK(err.starts_with("cannot back up"));
+    std::string original;
+    std::ifstream(file) >> original;
+    CHECK(original == "{broken");
+    fs::remove(bad);
+    std::ofstream(file).close();
+    REQUIRE(save_setting(file, ptr, json::array(), &err));
+    CHECK(fs::file_size(bad) == 0);
+    std::ofstream(file) << "{next";
+    REQUIRE(save_setting(file, ptr, json::array(), &err));
+    CHECK(fs::file_size(bad) == 0);
+    int backups = 0;
+    for (const auto &entry : fs::directory_iterator(dir))
+        if (entry.path().filename().string().starts_with("settings.json.bad.")) {
+            CHECK(entry.file_size() == 5);
+            ++backups;
+        }
+    CHECK(backups == 1);
+    fs::remove(file);
+    fs::create_symlink(dir / "missing", file);
+    CHECK_FALSE(save_setting(file, ptr, json::array(), &err));
+    CHECK(fs::is_symlink(file));
+    fs::remove_all(dir);
+}
+
 TEST_CASE("the SteamVR Settings section maps to live runtime settings") {
     std::string err;
     auto d = parse_json(kDefaultsJson, &err);
