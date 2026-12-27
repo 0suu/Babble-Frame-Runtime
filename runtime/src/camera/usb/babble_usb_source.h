@@ -1,6 +1,7 @@
 #pragma once
 
 #include "camera/tracking_source.h"
+#include "camera/usb/paper_tracker.h"
 #include "camera/usb/usb_device.h"
 #include "camera/usb/uvc.h"
 #include "core/metrics.h"
@@ -112,6 +113,7 @@ private:
     std::shared_ptr<FramePool> pool_;
     RateLimiter limiter_;
     std::atomic<IFrameTap *> tap_{nullptr};
+    paper::PowerHub powerhub_;
     std::thread thread_;
     std::atomic<bool> stop_{false};
     std::atomic<bool> failed_{false};

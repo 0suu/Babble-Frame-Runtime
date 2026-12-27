@@ -42,6 +42,7 @@ add_library(babble_core STATIC
     src/camera/usb/babble_usb_source.cpp
     src/camera/usb/jpeg.cpp
     src/camera/usb/usb_device.cpp
+    src/camera/usb/paper_tracker.cpp
     src/camera/usb/uvc.cpp
     src/camera/usb/uvc_camera.cpp
     src/platform/app_launcher.cpp
@@ -187,6 +188,7 @@ if(BABBLE_TESTS)
         tests/test_vrc_native.cpp
         tests/test_steam_link.cpp
         tests/test_camera_stream.cpp
+        tests/test_paper_tracker.cpp
         tests/test_eye_scan.cpp
         tests/test_record_sink.cpp
         tests/test_process.cpp

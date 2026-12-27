@@ -3,7 +3,7 @@
 #include "babble_version.h"
 #include "camera/tracking_source.h"
 #include "camera/usb/babble_usb_source.h"
-#include "camera/usb/uvc.h"
+#include "camera/usb/uvc_camera.h"
 #include "capture/app_installer.h"
 #include "update/runtime_updater.h"
 #include "capture/capture_server.h"
@@ -648,7 +648,7 @@ int main(int argc, char **argv) {
     for (auto &s : sources)
         if (!usb_source)
             usb_source = dynamic_cast<BabbleUsbSource *>(s.src.get());
-    // The cameras from the last refresh, with their formats from the descriptor in sysfs.
+    // The cameras from the last refresh, with their supported formats.
     struct FoundCamera {
         usb::Found dev;
         std::optional<uvc::Info> info;
@@ -677,15 +677,14 @@ int main(int argc, char **argv) {
     auto refresh_usb_cameras = [&] {
         usb_cameras.clear();
         found_cameras.clear();
-        for (const auto &f : usb::list_uvc()) {
+        for (const auto &f : usb::list_cameras()) {
             char vp[16];
             snprintf(vp, sizeof(vp), "%04x:%04x", f.vendor, f.product);
             std::string detail = vp;
             if (!f.serial.empty())
                 detail += " \u00b7 serial " + f.serial;
-            const auto desc = usb::config_descriptor(f);
             ui::UsbCamera cam{usb::device_id(f), usb::device_label(f), detail};
-            auto info = uvc::parse_config(desc.data(), desc.size());
+            auto info = uvc::camera_info(f);
             if (info) {
                 cam.iso = !info->bulk;
                 for (const auto &fm : info->formats) {

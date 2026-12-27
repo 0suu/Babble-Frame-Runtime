@@ -1,4 +1,5 @@
 #include "camera/usb/usb_device.h"
+#include "camera/usb/paper_tracker.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -25,7 +26,7 @@ std::string read_line(const std::filesystem::path &p) {
 }
 
 // Returns the USB devices in sysfs that the filter accepts.
-std::vector<Found> scan(const std::function<bool(const std::filesystem::path &, const Found &)> &want) {
+std::vector<Found> scan(const std::function<bool(const std::filesystem::path &, Found &)> &want) {
     namespace fs = std::filesystem;
     std::vector<Found> out;
     std::error_code ec;
@@ -65,9 +66,12 @@ std::vector<Found> list_all() {
     return scan([](const std::filesystem::path &, const Found &) { return true; });
 }
 
-std::vector<Found> list_uvc() {
+std::vector<Found> list_cameras() {
     namespace fs = std::filesystem;
-    return scan([](const fs::path &dev, const Found &) {
+    return scan([](const fs::path &dev, Found &f) {
+        f.paper_face = paper::is_face(f);
+        if (f.paper_face)
+            return true;
         // The interfaces are siblings with the name "<device>:<config>.<interface>".
         const std::string prefix = dev.filename().string() + ":";
         std::error_code ec;
